@@ -1,0 +1,5 @@
+faster-whisper
+sounddevice
+webrtcvad-wheels
+numpy
+setuptools<81

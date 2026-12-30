@@ -9,7 +9,8 @@ MODELO = os.environ.get("MODELO", "qwen2.5:3b")
 WHISPER = os.environ.get("WHISPER", "small")
 QWEN = os.environ.get("QWEN_GGUF", "")  # si apunta a un archivo, Qwen corre acá adentro, sin Ollama
 PAUSA = os.path.expanduser("~/.oido-pausa")
-PALABRAS = "aire, luz, persiana, cortina, calefacción, prendé, apagá, poné, subí, bajá"  # ayuda a Whisper
+# Ayuda a Whisper. Los verbos van primero: si la lista termina en "bajá", Whisper se come el "bajá" de la frase.
+PALABRAS = "prendé, apagá, poné, subí, bajá, cerrá, abrí, aire, luz, persiana, cortina, calefacción"
 BLOQUE = 960            # bytes: 30 ms a 16 kHz, 16 bits, mono
 VIEJA = 6               # segundos: una frase más atrasada que esto se descarta
 CAMBIAR = "cambiar"
@@ -111,17 +112,32 @@ RAPIDAS = [(re.compile(_PRE + p + _POS), i) for p, i in (
     (r"apaga(?:me)? (?:el aire(?: acondicionado)?|la calefaccion)", "aire_apagar"),
     (_ON + r" (?:la luz|las luces|la tira)", "luz_fuerte"),
     (r"apaga(?:me)? (?:la luz|las luces|la tira)", "luz_apagar"),
+    (r"baja(?:me)?(?: un (?:poco|toque))? (?:la luz|las luces)(?: un (?:poco|toque))?", "luz_suave"),
+    (r"subi(?:me)?(?: un (?:poco|toque))? (?:la luz|las luces)(?: un (?:poco|toque))?", "luz_fuerte"),
     (r"(?:subi|abri|levanta)(?:me)? la (?:persiana|cortina)", "persiana_abrir"),
     (r"(?:baja|cerra|cierra)(?:me)? la (?:persiana|cortina)", "persiana_cerrar"),
     (r"(?:que calor(?: que)?(?: hace| tengo)?|(?:tengo|hace)(?: mucho)? calor|me muero de calor)", "tengo_calor"),
     (r"(?:que frio(?: que)?(?: hace| tengo)?|(?:tengo|hace)(?: mucho)? frio|me muero de frio|me congele)", "tengo_frio"),
 )]
 
+# Nombran un aparato sin decir qué hacer (o el verbo no se oyó): adivinar puede hacer lo contrario.
+SIN_VERBO = re.compile(_PRE + r"(?:me )?(?:un (?:poco|toque) )?(?:(?:el|la|los|las) )?(?:aire(?: acondicionado)?|"
+                       r"calefaccion|luz|luces|tira(?: led)?|led|persianas?|cortinas?)" + _POS)
+
+# El modelo no elige para qué lado va una persiana: si la nombran, la frase lo tiene que decir.
+SENTIDO = {"persiana_abrir": re.compile(r"\b(?:sub|abr|levant|alz|arriba|corre)"),
+           "persiana_cerrar": re.compile(r"\b(?:baj|cerr|cierr|tap|abajo|sol\b)")}
+
+
+def adivinado(intencion, frase):
+    n = normalizar(frase)
+    return intencion in SENTIDO and bool(re.search(r"\b(?:persiana|cortina)", n)) and not SENTIDO[intencion].search(n)
+
 
 def sin_modelo(frase, ambiente="pieza"):
     """Resuelve lo obvio al toque. Devuelve None si hace falta preguntarle al modelo."""
     n = normalizar(frase)
-    if not n or len(n.split()) > 25 or any(v.search(n) for v in VETOS):
+    if not n or len(n.split()) > 25 or any(v.search(n) for v in VETOS) or SIN_VERBO.fullmatch(n):
         return "nada"
     otros = [l for l in LUGARES.split("|") if l != ambiente]
     if re.search(rf"\b(?:del|al|en|en el|en la|de la) (?:{'|'.join(otros)})\b", n):
@@ -161,7 +177,7 @@ def preguntar_modelo(frase, espera=20):
         i = json.loads(r["message"]["content"])["intencion"]
     except (KeyError, TypeError, ValueError):
         return "nada"
-    return i if i in INTENCIONES else "nada"
+    return i if i in INTENCIONES and not adivinado(i, frase) else "nada"
 
 
 def entender(frase, ambiente="pieza"):
@@ -343,8 +359,9 @@ def crear_transcriptor():
 
     def transcribir(audio):
         x = np.frombuffer(audio, np.int16).astype(np.float32) / 32768
+        # Un solo intento y corto: con audio confuso, los reintentos de Whisper tardan más de un minuto.
         segs, _ = whisper.transcribe(x, language="es", beam_size=1, condition_on_previous_text=False,
-                                      hotwords=PALABRAS)
+                                      hotwords=PALABRAS, temperature=0.0, max_new_tokens=60)
         return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6)
     return transcribir
 

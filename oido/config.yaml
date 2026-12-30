@@ -1,5 +1,5 @@
 name: Oído
-version: "0.1.0"
+version: "0.1.1"
 slug: oido
 description: Escucha la casa sin palabra clave y maneja aire, luz y persiana. Todo local.
 arch: [amd64, aarch64]
